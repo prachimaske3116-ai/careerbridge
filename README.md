@@ -2,15 +2,21 @@
 
 CareerBridge is a personal career intelligence application for one individual. It combines a career profile, role-fit assessment, skill-gap prioritisation, development roadmap, opportunity tracking, and a local career copilot.
 
-## MVP modules
+## Features
 
 - Personal career profile
 - Career fit assessment
 - Skill gap intelligence
-- Editable 12-week roadmap
+- Editable roadmap with configurable milestones
 - Manual opportunity tracker
 - Rules-based career copilot
 - Local progress dashboard
+
+## Career roadmap milestones
+
+Create milestones with optional start and end dates, then assign roadmap tasks to them. Date ranges cannot overlap; past and undated milestones are allowed. A task's due date remains separate from its milestone dates.
+
+Milestones and task assignments are saved locally. On first use, existing tasks with an explicit milestone label are grouped under that label. Tasks without a usable label stay **Unassigned**; CareerBridge does not infer a milestone from task order or due dates. Renaming a milestone preserves its task assignments. To delete a milestone, first move its tasks to another milestone or **Unassigned**.
 
 ## Run locally
 
@@ -45,5 +51,6 @@ Resume files are stored locally in IndexedDB and are not parsed automatically.
 - [MVP prioritisation](docs/mvp-prioritisation.md)
 - [RICE prioritisation](docs/rice-prioritisation.md)
 - [Roadmap](docs/product-roadmap.md)
+- [Phase 3 specification](docs/phase-3-spec.md)
 - [Success metrics](docs/success-metrics.md)
 - [Assumptions and risks](docs/assumptions-and-risks.md)

@@ -35,6 +35,12 @@ export type CareerProfile = {
   interests: string[]
   preferredRoles: string[]
 }
+export type Milestone = {
+  id: string
+  name: string
+  startDate: string
+  endDate: string
+}
 export type Task = {
   id: number
   title: string
@@ -42,6 +48,7 @@ export type Task = {
   due: string
   done: boolean
   milestone?: string
+  milestoneId?: string
 }
 export type Opportunity = {
   id: number
@@ -260,6 +267,138 @@ export function updateRoadmapTask(tasks: Task[], id: number, patch: Partial<Omit
 
 export function toggleRoadmapTask(tasks: Task[], id: number): Task[] {
   return tasks.map(task => task.id === id ? { ...task, done: !task.done } : task)
+}
+
+export function normalizeMilestones(value: unknown): Milestone[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item): Milestone[] => {
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string') return []
+    return [{
+      id: item.id,
+      name: item.name,
+      startDate: text(item.startDate),
+      endDate: text(item.endDate),
+    }]
+  })
+}
+
+export function milestonesFromLegacyTasks(tasks: Task[]): Milestone[] {
+  const labels = [...new Set(tasks
+    .map(task => task.milestone)
+    .filter((label): label is string => typeof label === 'string' && Boolean(label.trim())))]
+  const legacyOrder = ['This month', 'Next month', 'Following month']
+  labels.sort((a, b) => {
+    const aIndex = legacyOrder.indexOf(a)
+    const bIndex = legacyOrder.indexOf(b)
+    if (aIndex >= 0 || bIndex >= 0) {
+      if (aIndex < 0) return 1
+      if (bIndex < 0) return -1
+      return aIndex - bIndex
+    }
+    return a.localeCompare(b)
+  })
+  return labels.map(name => ({
+    id: `legacy-${encodeURIComponent(name)}`,
+    name,
+    startDate: '',
+    endDate: '',
+  }))
+}
+
+export function migrateLegacyTaskMilestones(tasks: Task[], milestones: Milestone[]): Task[] {
+  const milestoneByName = new Map(milestones.map(milestone => [milestone.name, milestone]))
+  let changed = false
+  const migrated = tasks.map(task => {
+    if (task.milestoneId || !task.milestone?.trim()) return task
+    const milestone = milestoneByName.get(task.milestone)
+    if (!milestone) return task
+    changed = true
+    return { ...task, milestoneId: milestone.id }
+  })
+  return changed ? migrated : tasks
+}
+
+function validISODate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+function milestoneRangesOverlap(a: Milestone, b: Milestone): boolean {
+  if ((!a.startDate && !a.endDate) || (!b.startDate && !b.endDate)) return false
+  const aStartsBeforeBEnds = !b.endDate || !a.startDate || a.startDate <= b.endDate
+  const bStartsBeforeAEnds = !a.endDate || !b.startDate || b.startDate <= a.endDate
+  return aStartsBeforeBEnds && bStartsBeforeAEnds
+}
+
+export function validateMilestone(
+  milestone: Omit<Milestone, 'id'>,
+  milestones: Milestone[],
+  excludedId?: string,
+): string | null {
+  const name = milestone.name.trim()
+  if (!name) return 'Enter a milestone name.'
+  const originalName = milestones.find(item => item.id === excludedId)?.name.trim().toLowerCase()
+  const nameIsUnchanged = originalName === name.toLowerCase()
+  if (name.length > 80 && !nameIsUnchanged) return 'Milestone names must be 80 characters or fewer.'
+  if (!nameIsUnchanged && milestones.some(item => item.id !== excludedId && item.name.trim().toLowerCase() === name.toLowerCase())) {
+    return 'A milestone with that name already exists.'
+  }
+  if (milestone.startDate && !validISODate(milestone.startDate)) return 'Enter a valid start date.'
+  if (milestone.endDate && !validISODate(milestone.endDate)) return 'Enter a valid end date.'
+  if (milestone.startDate && milestone.endDate && milestone.startDate > milestone.endDate) {
+    return 'The start date must be on or before the end date.'
+  }
+  const candidate: Milestone = { ...milestone, id: excludedId ?? '' }
+  if (milestones.some(item => item.id !== excludedId && milestoneRangesOverlap(candidate, item))) {
+    return 'Milestone date ranges cannot overlap.'
+  }
+  return null
+}
+
+export function updateMilestone(
+  milestones: Milestone[],
+  tasks: Task[],
+  id: string,
+  patch: Partial<Omit<Milestone, 'id'>>,
+): { milestones: Milestone[]; tasks: Task[] } {
+  const existing = milestones.find(item => item.id === id)
+  if (!existing) throw new Error('The selected milestone no longer exists.')
+  const updated = { ...existing, ...patch, id }
+  return {
+    milestones: milestones.map(item => item.id === id ? updated : item),
+    tasks: patch.name === undefined ? tasks : tasks.map(task =>
+      task.milestoneId === id || (!task.milestoneId && task.milestone === existing.name)
+        ? { ...task, milestone: updated.name }
+        : task),
+  }
+}
+
+export function reorderMilestone(milestones: Milestone[], id: string, offset: -1 | 1): Milestone[] {
+  const index = milestones.findIndex(item => item.id === id)
+  const nextIndex = index + offset
+  if (index < 0 || nextIndex < 0 || nextIndex >= milestones.length) return milestones
+  const reordered = [...milestones]
+  const current = reordered[index]
+  reordered[index] = reordered[nextIndex]
+  reordered[nextIndex] = current
+  return reordered
+}
+
+export function assignRoadmapTask(tasks: Task[], taskId: number, milestone?: Milestone): Task[] {
+  return updateRoadmapTask(tasks, taskId, {
+    milestoneId: milestone?.id,
+    milestone: milestone?.name,
+  })
+}
+
+export function deleteMilestone(milestones: Milestone[], tasks: Task[], id: string): Milestone[] {
+  const milestone = milestones.find(item => item.id === id)
+  if (!milestone) throw new Error('The selected milestone no longer exists.')
+  const hasTasks = tasks.some(task =>
+    task.milestoneId === id || (!task.milestoneId && task.milestone === milestone.name))
+  if (hasTasks) throw new Error('Move assigned tasks before deleting this milestone.')
+  return milestones.filter(item => item.id !== id)
 }
 
 export function updateOpportunity(opportunities: Opportunity[], id: number, patch: Partial<Opportunity>): Opportunity[] {

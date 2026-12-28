@@ -1,15 +1,18 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import {
-  BriefcaseBusiness, CheckCircle2, ChevronRight, CircleUserRound, ClipboardCheck,
+  BriefcaseBusiness, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, CircleUserRound, ClipboardCheck,
   Download, FileText, LayoutDashboard, Lightbulb, Menu, MessageSquareText, Pencil,
   Plus, Settings, Target, Trash2, TrendingUp, X,
 } from 'lucide-react'
 import {
-  assessCareerFit, assessSkills, CAREER_ROLES, createRoadmapTask, deleteOpportunity,
-  normalizeCareerProfile, normalizeOpportunities, normalizeSkills, profileCompletion,
-  toggleRoadmapTask, updateOpportunity, updateRoadmapTask,
+  assessCareerFit, assessSkills, CAREER_ROLES, createRoadmapTask,
+  deleteMilestone, deleteOpportunity, migrateLegacyTaskMilestones, milestonesFromLegacyTasks,
+  normalizeCareerProfile, normalizeMilestones, normalizeOpportunities, normalizeSkills,
+  profileCompletion, reorderMilestone, toggleRoadmapTask, updateMilestone, updateOpportunity, updateRoadmapTask,
+  validateMilestone,
   type CareerProfile, type CareerProject, type Certification, type EducationRecord,
+  type Milestone,
   type Importance, type Opportunity, type OpportunityRequirement, type Skill, type Task,
   type WorkRecord,
 } from './domain'
@@ -104,6 +107,7 @@ function useStoredState<T>(key: string, initial: T) {
       const parsed: unknown = JSON.parse(saved)
       if (key === 'careerbridge_profile') return normalizeCareerProfile(parsed) as T
       if (key === 'careerbridge_opportunities') return normalizeOpportunities(parsed) as T
+      if (key === 'careerbridge_milestones') return normalizeMilestones(parsed) as T
       if (key === 'careerbridge_skills' && Array.isArray(initial)) {
         const version = Number(localStorage.getItem('careerbridge_skills_version') ?? 0)
         return normalizeSkills(parsed, initial as Skill[], version) as T
@@ -443,6 +447,7 @@ function FitPage() {
   const [profile, setProfile] = useStoredState('careerbridge_profile', initialProfile)
   const [skills] = useStoredState('careerbridge_skills', demoSkills)
   const [tasks,setTasks] = useStoredState<Task[]>('careerbridge_tasks',demoTasks)
+  const [milestones] = useStoredState<Milestone[]>('careerbridge_milestones',milestonesFromLegacyTasks(tasks))
   const [message,setMessage] = useState('')
   const career = CAREER_ROLES[profile.target] ? profile.target : 'Product Management'
   const assessment = assessCareerFit(career,skills)
@@ -450,7 +455,8 @@ function FitPage() {
   const addToRoadmap = (skill:string) => {
     const title=`Develop ${skill} for ${career}`
     if(tasks.some(task=>task.title===title&&!task.done)){setMessage(`A task for ${skill} is already on your roadmap.`);return}
-    setTasks(createRoadmapTask(tasks,{title,category:'Skill development',due:'Unscheduled',milestone:'This month'}))
+    const milestone=milestones.find(item=>item.name==='This month')
+    setTasks(createRoadmapTask(tasks,{title,category:'Skill development',due:'Unscheduled',milestone:milestone?.name,milestoneId:milestone?.id}))
     setMessage(`Added ${skill} to your roadmap.`)
   }
   return <div className="page">
@@ -491,53 +497,143 @@ function Priority({name,reason,level}:{name:string;reason:string;level:string}) 
 
 function RoadmapPage() {
   const [tasks, setTasks] = useStoredState<Task[]>('careerbridge_tasks', demoTasks)
-  const [draft,setDraft] = useState({ title:'', category:'Personal', due:'Unscheduled', milestone:'This month' })
+  const [milestones,setMilestones] = useStoredState<Milestone[]>('careerbridge_milestones',milestonesFromLegacyTasks(tasks))
+  const [draft,setDraft] = useState({ title:'', category:'Personal', due:'Unscheduled', milestoneId:milestones.find(item=>item.name==='This month')?.id??'' })
   const [editingId,setEditingId] = useState<number | null>(null)
-  const [editDraft,setEditDraft] = useState({ title:'', category:'', due:'', milestone:'This month' })
+  const [editDraft,setEditDraft] = useState({ title:'', category:'', due:'', milestoneId:'' })
   const [taskError,setTaskError] = useState('')
+  const [milestoneDraft,setMilestoneDraft] = useState({ name:'', startDate:'', endDate:'' })
+  const [editingMilestoneId,setEditingMilestoneId] = useState<string|null>(null)
+  const [milestoneError,setMilestoneError] = useState('')
+  const [milestoneFormOpen,setMilestoneFormOpen] = useState(false)
+  useEffect(()=>{
+    const migrated=migrateLegacyTaskMilestones(tasks,milestones)
+    if(migrated!==tasks)setTasks(migrated)
+  },[tasks,milestones,setTasks])
+  const resetMilestoneForm=()=>{
+    setMilestoneDraft({name:'',startDate:'',endDate:''})
+    setEditingMilestoneId(null)
+    setMilestoneError('')
+    setMilestoneFormOpen(false)
+  }
+  const saveMilestone=()=>{
+    const candidate={...milestoneDraft,name:milestoneDraft.name.trim()}
+    const validation=validateMilestone(candidate,milestones,editingMilestoneId??undefined)
+    if(validation){setMilestoneError(validation);return}
+    if(editingMilestoneId){
+      const updated=updateMilestone(milestones,tasks,editingMilestoneId,candidate)
+      setMilestones(updated.milestones)
+      setTasks(updated.tasks)
+    }else{
+      setMilestones([...milestones,{...candidate,id:crypto.randomUUID()}])
+    }
+    resetMilestoneForm()
+  }
+  const editMilestone=(milestone:Milestone)=>{
+    setMilestoneDraft({name:milestone.name,startDate:milestone.startDate,endDate:milestone.endDate})
+    setEditingMilestoneId(milestone.id)
+    setMilestoneError('')
+    setMilestoneFormOpen(true)
+  }
+  const removeMilestone=(milestone:Milestone)=>{
+    if(!window.confirm(`Delete the empty milestone "${milestone.name}"?`))return
+    try{
+      setMilestones(deleteMilestone(milestones,tasks,milestone.id))
+      setMilestoneError('')
+    }catch(error){
+      setMilestoneError(error instanceof Error?error.message:'The milestone could not be deleted.')
+    }
+  }
+  const startAddMilestone=()=>{
+    setMilestoneDraft({name:'',startDate:'',endDate:''})
+    setEditingMilestoneId(null)
+    setMilestoneError('')
+    setMilestoneFormOpen(true)
+  }
   const addTask = () => {
     if(!draft.title.trim()) { setTaskError('Enter a task title before adding it.'); return }
-    setTasks(createRoadmapTask(tasks,{title:draft.title.trim(),category:draft.category.trim()||'Personal',due:draft.due.trim()||'Unscheduled',milestone:draft.milestone}))
-    setDraft({title:'',category:'Personal',due:'Unscheduled',milestone:'This month'})
+    const milestone=milestones.find(item=>item.id===draft.milestoneId)
+    setTasks(createRoadmapTask(tasks,{
+      title:draft.title.trim(),category:draft.category.trim()||'Personal',due:draft.due.trim()||'Unscheduled',
+      milestone:milestone?.name,milestoneId:milestone?.id,
+    }))
+    setDraft({title:'',category:'Personal',due:'Unscheduled',milestoneId:milestones.find(item=>item.name==='This month')?.id??''})
     setTaskError('')
   }
   const toggle = (id:number) => setTasks(toggleRoadmapTask(tasks,id))
   const saveEdit = () => {
     if (!editDraft.title.trim() || editingId === null) { setTaskError('Task title cannot be empty.'); return }
-    setTasks(updateRoadmapTask(tasks,editingId,{...editDraft,title:editDraft.title.trim()}))
+    const milestone=milestones.find(item=>item.id===editDraft.milestoneId)
+    setTasks(updateRoadmapTask(tasks,editingId,{
+      ...editDraft,title:editDraft.title.trim(),milestone:milestone?.name,milestoneId:milestone?.id,
+    }))
     setEditingId(null)
     setTaskError('')
   }
   const completed = tasks.filter(task=>task.done).length
+  const taskMilestoneId=(task:Task)=>task.milestoneId??milestones.find(item=>item.name===task.milestone)?.id
+  const assignedTasks=(milestone:Milestone)=>tasks.filter(task=>taskMilestoneId(task)===milestone.id)
+  const unassignedTasks=tasks.filter(task=>!milestones.some(item=>taskMilestoneId(task)===item.id))
+  const groups=[
+    ...milestones.map(milestone=>({id:milestone.id,name:milestone.name,milestone,tasks:assignedTasks(milestone)})),
+    {id:'unassigned',name:'Unassigned',milestone:null,tasks:unassignedTasks},
+  ]
+  const formatMilestoneDates=(milestone:Milestone)=>{
+    if(milestone.startDate&&milestone.endDate)return `${milestone.startDate} – ${milestone.endDate}`
+    if(milestone.startDate)return `${milestone.startDate} onward`
+    if(milestone.endDate)return `Through ${milestone.endDate}`
+    return 'No dates set'
+  }
   return <div className="page">
-    <PageHeader eyebrow="12-week development plan" title="Career roadmap"/>
+    <PageHeader eyebrow="Career development plan" title="Career roadmap" action={<button className="primary-button" disabled={milestoneFormOpen} onClick={startAddMilestone}><Plus size={16}/>Add milestone</button>}/>
+    <section className="card milestone-settings">
+      <div className="card-heading"><div><p className="eyebrow">Plan your own timeline</p><h2>Milestones</h2></div></div>
+      {milestoneFormOpen&&<div className="milestone-form">
+        <label>Milestone name<input aria-label="Milestone name" maxLength={80} value={milestoneDraft.name} onChange={e=>setMilestoneDraft({...milestoneDraft,name:e.target.value})}/></label>
+        <label>Start date (optional)<input aria-label="Milestone start date" type="date" value={milestoneDraft.startDate} onChange={e=>setMilestoneDraft({...milestoneDraft,startDate:e.target.value})}/></label>
+        <label>End date (optional)<input aria-label="Milestone end date" type="date" value={milestoneDraft.endDate} onChange={e=>setMilestoneDraft({...milestoneDraft,endDate:e.target.value})}/></label>
+        {milestoneError&&<p className="form-error" role="alert">{milestoneError}</p>}
+        <div className="form-actions"><button className="secondary-button" onClick={resetMilestoneForm}>Cancel</button><button className="primary-button" onClick={saveMilestone}>{editingMilestoneId?'Save changes':'Save milestone'}</button></div>
+      </div>}
+      {milestoneError&&!milestoneFormOpen&&<p className="form-error" role="alert">{milestoneError}</p>}
+      {!milestones.length&&<p className="empty-state">No milestones yet. Add one to organize roadmap tasks around your timeline.</p>}
+    </section>
     <div className="roadmap-task-form">
       <input aria-label="New task title" value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})} onKeyDown={e=>e.key==='Enter'&&addTask()} placeholder="What will you work on?"/>
       <input aria-label="Task category" value={draft.category} onChange={e=>setDraft({...draft,category:e.target.value})} placeholder="Category"/>
-      <input aria-label="Task due date" value={draft.due} onChange={e=>setDraft({...draft,due:e.target.value})} placeholder="Due date or milestone"/>
-      <select aria-label="Task roadmap milestone" value={draft.milestone} onChange={e=>setDraft({...draft,milestone:e.target.value})}><option>This month</option><option>Next month</option><option>Following month</option></select>
+      <input aria-label="Task due date" value={draft.due} onChange={e=>setDraft({...draft,due:e.target.value})} placeholder="Due date or note"/>
+      <select aria-label="Task roadmap milestone" value={draft.milestoneId} onChange={e=>setDraft({...draft,milestoneId:e.target.value})}><option value="">Unassigned</option>{milestones.map(item=><option value={item.id} key={item.id}>{item.name}</option>)}</select>
       <button className="primary-button" onClick={addTask}><Plus size={16}/>Add task</button>
     </div>
     {taskError&&<p className="form-error" role="alert">{taskError}</p>}
     <div className="roadmap-summary"><div><p>Overall completion</p><strong>{tasks.length ? Math.round(completed/tasks.length*100) : 0}%</strong></div><div className="roadmap-progress"><span style={{width:`${tasks.length ? completed/tasks.length*100 : 0}%`}}/></div><span>{completed} of {tasks.length} tasks</span></div>
     <div className="roadmap-grid">
-      {['This month','Next month','Following month'].map((month,index)=> {
-        const group = tasks.filter((task,taskIndex) => (task.milestone ?? (taskIndex<2?'This month':taskIndex===2?'Next month':'Following month'))===month)
-        return <section className="card milestone" key={month}><p className="eyebrow">Milestone {index+1}</p><h2>{month}</h2>
-          {group.map(task=><div className="milestone-task" key={task.id}>
+      {groups.map(group=>{
+        const milestone=group.milestone
+        return <section className="card milestone" key={group.id}>
+          <div className="milestone-card-heading"><div><p className="eyebrow">{milestone?formatMilestoneDates(milestone):'Tasks without a milestone'}</p><h2>{group.name}</h2></div>
+            {milestone&&<div className="milestone-actions">
+              <button className="icon-button" aria-label={`Move ${milestone.name} up`} disabled={milestones[0]?.id===milestone.id} onClick={()=>setMilestones(reorderMilestone(milestones,milestone.id,-1))}><ChevronUp size={14}/></button>
+              <button className="icon-button" aria-label={`Move ${milestone.name} down`} disabled={milestones.at(-1)?.id===milestone.id} onClick={()=>setMilestones(reorderMilestone(milestones,milestone.id,1))}><ChevronDown size={14}/></button>
+              <button className="text-action" onClick={()=>editMilestone(milestone)}>Edit</button>
+              <button className="text-action danger-text" disabled={group.tasks.length>0} title={group.tasks.length?'Move tasks to Unassigned before deleting.':undefined} onClick={()=>removeMilestone(milestone)}>Delete</button>
+            </div>}
+          </div>
+          {group.tasks.map(task=><div className="milestone-task" key={task.id}>
             {editingId === task.id ? <div className="task-edit-form">
               <input aria-label="Edit task title" value={editDraft.title} onChange={e=>setEditDraft({...editDraft,title:e.target.value})}/>
               <input aria-label="Edit task category" value={editDraft.category} onChange={e=>setEditDraft({...editDraft,category:e.target.value})}/>
               <input aria-label="Edit task due date" value={editDraft.due} onChange={e=>setEditDraft({...editDraft,due:e.target.value})}/>
-              <select aria-label="Edit task milestone" value={editDraft.milestone} onChange={e=>setEditDraft({...editDraft,milestone:e.target.value})}><option>This month</option><option>Next month</option><option>Following month</option></select>
+              <select aria-label="Edit task milestone" value={editDraft.milestoneId} onChange={e=>setEditDraft({...editDraft,milestoneId:e.target.value})}><option value="">Unassigned</option>{milestones.map(item=><option value={item.id} key={item.id}>{item.name}</option>)}</select>
               <div><button className="text-action" onClick={saveEdit}>Save</button><button className="text-action" onClick={()=>{setEditingId(null);setTaskError('')}}>Cancel</button></div>
             </div> : <>
               <button className={`check ${task.done?'checked':''}`} aria-label={`Mark ${task.title} ${task.done?'incomplete':'complete'}`} onClick={()=>toggle(task.id)}>{task.done&&<CheckCircle2 size={17}/>}</button>
               <div className="milestone-task-copy"><strong className={task.done?'done':''}>{task.title}</strong><span>{task.category} · {task.due}</span></div>
-              <button className="edit-task-button" aria-label={`Edit ${task.title}`} onClick={()=>{setEditingId(task.id);setEditDraft({title:task.title,category:task.category,due:task.due,milestone:task.milestone??month})}}><Pencil size={14}/></button>
+              <button className="edit-task-button" aria-label={`Edit ${task.title}`} onClick={()=>{setEditingId(task.id);setEditDraft({title:task.title,category:task.category,due:task.due,milestoneId:taskMilestoneId(task)??''})}}><Pencil size={14}/></button>
             </>}
           </div>)}
-          {!group.length && <p className="empty-state">No tasks in this milestone yet.</p>}
+          {!group.tasks.length && <p className="empty-state">No tasks in this milestone yet.</p>}
+          {milestone&&group.tasks.length>0&&<p className="milestone-delete-note">Move tasks to another milestone or Unassigned before deleting.</p>}
         </section>
       })}
     </div>
@@ -619,7 +715,7 @@ function SettingsPage() {
   const exportData = async () => {
     try {
       const data: Record<string, unknown> = { resumeDocuments: await listResumeDocuments() }
-      for (const key of ['careerbridge_profile', 'careerbridge_skills', 'careerbridge_skills_version', 'careerbridge_tasks', 'careerbridge_opportunities']) {
+      for (const key of ['careerbridge_profile', 'careerbridge_skills', 'careerbridge_skills_version', 'careerbridge_tasks', 'careerbridge_milestones', 'careerbridge_opportunities']) {
         data[key] = localStorage.getItem(key)
       }
       const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
@@ -639,7 +735,7 @@ function SettingsPage() {
     if (!window.confirm('Clear CareerBridge data from this browser? The demonstration workspace will load again.')) return
     try {
       await clearResumeDocuments()
-      for (const key of ['careerbridge_profile', 'careerbridge_skills', 'careerbridge_skills_version', 'careerbridge_tasks', 'careerbridge_opportunities']) {
+      for (const key of ['careerbridge_profile', 'careerbridge_skills', 'careerbridge_skills_version', 'careerbridge_tasks', 'careerbridge_milestones', 'careerbridge_opportunities']) {
         localStorage.removeItem(key)
       }
       window.location.reload()

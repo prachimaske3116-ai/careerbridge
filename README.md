@@ -25,7 +25,14 @@ Build for production:
 npm run build
 ```
 
+Run the domain workflow tests:
+
+```bash
+npm test
+```
+
 The initial workspace includes clearly labelled demonstration data. User edits are persisted in browser localStorage. No account, backend, recruitment integration, or paid AI API is required for the MVP.
+Resume files are stored locally in IndexedDB and are not parsed automatically.
 
 ## Product documents
 
